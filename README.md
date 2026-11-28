@@ -178,6 +178,4 @@ about two thirds of them.
 
 ## AI assistance
 
-This project was built for a university AI course with help from Claude
-(Anthropic), as permitted by the course policy. The code was reviewed and
-tested by the author. *(Edit this note to describe your own contribution.)*
+Project was built by me with the help of AI (claude). AI was also used to review and correct any mistakes. 
