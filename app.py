@@ -24,9 +24,8 @@ from scheduler.checker import check_plan
 from scheduler.estimation import time_budget
 from scheduler.generator import PRESETS, generate_preset
 from scheduler.llm import LLMConfigError, make_llm_from_env
-from scheduler.methods import run_repair_min_change, run_resolve_scratch
+from scheduler.methods import run_repair_min_change, run_resolve_scratch, run_solver
 from scheduler.problem import ProblemError, fmt_clock
-from scheduler.solver import solve
 from scheduler.viz import timeline_figure
 
 SAMPLE_TEXT = """\
@@ -75,13 +74,15 @@ def get_llm():
 # State changes (callbacks run before the page is redrawn)
 # --------------------------------------------------------------------------
 
-def set_schedule(problem, plan, note: str, remember: bool = False) -> None:
+def set_schedule(problem, plan, note: str, remember: bool = False,
+                 message: str = "") -> None:
     """Make this the current schedule; `remember` keeps the old one for Undo."""
     history = list(state.get("history") or []) if remember else []
     if remember and state.get("problem") is not None and state.get("plan") is not None:
         history.append((state["problem"], state["plan"], state.get("note", "")))
     state["history"] = history
     state["problem"], state["plan"], state["note"] = problem, plan, note
+    state["schedule_message"] = message
     state["repair"] = None
     state["draft"] = None
     state["version"] = state.get("version", 0) + 1     # resets the edit widgets
@@ -93,15 +94,19 @@ def undo() -> None:
         state["problem"], state["plan"], state["note"] = history.pop()
         state["history"] = history
         state["repair"] = None
+        state["schedule_message"] = ""
         state["version"] = state.get("version", 0) + 1
 
 
 def keep_repair() -> None:
     repair = state.get("repair")
-    if repair and repair["best"].plan is not None:
+    if repair and repair["best"].valid and repair["best"].plan is not None:
         change = repair["change"]
+        note = "After the change: " + change.description
+        if not repair["best"].extra.get("optimality_proven", False):
+            note += " (Verified repair; minimum number of moved tasks not proven.)"
         set_schedule(change.problem, repair["best"].plan,
-                     "After the change: " + change.description, remember=True)
+                     note, remember=True)
 
 
 def compute_repair(change, old_plan, focus=None) -> dict:
@@ -140,9 +145,13 @@ def build_from_text(text: str) -> None:
         return
     if result.status != "ok":
         for message in result.messages:
-            st.error(message)
-        if result.problem is not None:            # understood, but impossible
-            set_schedule(result.problem, None, "Your day, as I understood it")
+            if result.status == "search_limit":
+                st.warning(message)
+            else:
+                st.error(message)
+        if result.problem is not None:
+            set_schedule(result.problem, None, "Your day, as I understood it",
+                         message=" ".join(result.messages))
         return
     set_schedule(result.problem, result.plan, "Built from your description")
     st.toast("Schedule built and verified")
@@ -150,16 +159,36 @@ def build_from_text(text: str) -> None:
 
 def build_from_example(preset: str, seed: int) -> None:
     problem, _ = generate_preset(preset, seed)
-    set_schedule(problem, solve(problem).plan,
-                 f"Generated example: {preset} difficulty, number {seed}")
-    st.toast("Example schedule built and verified")
+    result = run_solver(problem)
+    message = ""
+    if not result.valid:
+        message = result.error or (
+            "No schedule can satisfy these requirements." if result.status == "infeasible"
+            else "The generated schedule failed verification."
+        )
+    set_schedule(problem, result.plan if result.valid else None,
+                 f"Generated example: {preset} difficulty, number {seed}", message=message)
+    if result.valid:
+        st.toast("Example schedule built and verified")
+
+
+def build_presentation_example() -> None:
+    problem, plan = assistant.presentation_example()
+    if not check_plan(problem, plan).valid:
+        st.error("The presentation example failed verification.")
+        return
+    set_schedule(problem, plan, "Presentation example: an afternoon of study")
+    st.toast("Example schedule loaded and verified")
 
 
 def finish_lengths(draft, lengths: dict) -> None:
     result = assistant.finish_draft(draft, lengths)
     if result.status != "ok":                     # keep the draft so lengths can be edited
         for message in result.messages:
-            st.error(message)
+            if result.status == "search_limit":
+                st.warning(message)
+            else:
+                st.error(message)
         return
     set_schedule(result.problem, result.plan,
                  "Built from your description, with the lengths you confirmed")
@@ -188,11 +217,11 @@ with st.sidebar:
         "- **Language model (Gemini)** turns your description into a "
         "structured problem and suggests lengths for tasks that have none. It "
         "can misread things, so check *What I understood*.\n"
-        "- **Exact solver** searches all task orderings, so it finds a valid "
-        "schedule whenever one exists.\n"
-        "- **Checker** verifies every rule independently of the solver.\n"
-        "- **Repair** finds the valid schedule that moves the fewest tasks "
-        "from the old one.\n\n"
+        "- **Solver** searches task orderings within a search limit. An "
+        "unfinished search does not prove that a day is impossible.\n"
+        "- **Checker** verifies the structured requirements independently.\n"
+        "- **Repair** minimizes the number of existing tasks whose start "
+        "times change. The result says whether that minimum was proven.\n\n"
         "Days can run past midnight, for example from 12pm to 2am."
     )
 
@@ -202,7 +231,7 @@ with st.container(border=True):
     st.subheader("1 · Describe your day")
     mode = st.radio(
         "How do you want to start?",
-        ["Describe my day", "Use a generated example"],
+        ["Describe my day", "Use a generated example", "Use presentation demo"],
         horizontal=True,
     )
 
@@ -231,7 +260,7 @@ with st.container(border=True):
                       help="Fill the box with an example description.")
         if build_clicked:
             build_from_text(text)
-    else:
+    elif mode == "Use a generated example":
         left, right = st.columns(2)
         with left:
             preset = st.selectbox("Difficulty", list(PRESETS))
@@ -239,6 +268,15 @@ with st.container(border=True):
             seed = st.number_input("Problem number", min_value=0, value=3, step=1)
         if st.button("Generate example", type="primary"):
             build_from_example(preset, int(seed))
+    else:
+        st.caption(
+            "A repeatable example with three study tasks, from 13:00 to 17:00. "
+            "Load it, then add a fixed event from 14:00 to 15:00 below. "
+            "Repair moves one task; rebuilding from scratch moves two. "
+            "This mode needs no API key."
+        )
+        if st.button("Load presentation demo", type="primary"):
+            build_presentation_example()
 
 # ---- 1b. lengths the AI suggested ---------------------------------------------
 
@@ -303,8 +341,9 @@ if problem is not None:
 
         with right:
             if plan is None:
-                st.warning("No schedule can satisfy all of these requirements. "
-                           "Edit your description or the lengths and try again.")
+                st.warning(state.get("schedule_message") or
+                           "No verified schedule is available. Edit your description "
+                           "or the lengths and try again.")
             else:
                 if check_plan(problem, plan).valid:
                     st.success("Verified by the checker: every rule is satisfied.")
@@ -494,13 +533,29 @@ if problem is not None and plan is not None:
                                   on_click=apply_fix, args=(index,))
                 st.caption("You can also use *Edit several things at once* above to "
                            "shorten other tasks, change your hours or remove tasks.")
+            elif not best.valid or best.plan is None:
+                if best.extra.get("search_status") == "limit":
+                    st.warning(best.error or "Search limit reached. Feasibility is still unknown.")
+                else:
+                    st.error(best.error or "No verified repair is available.")
+                st.caption("Your current schedule has been kept. No repair was applied.")
             else:
+                proven = best.extra.get("optimality_proven", False)
+                if proven:
+                    st.success("Verified repair. Minimum number of moved tasks proven.")
+                else:
+                    st.warning("Verified repair found before the search limit. "
+                               "The minimum number of moved tasks is not proven.")
                 first, second = st.columns(2)
                 with first:
-                    st.metric("Tasks moved (minimal repair)", best.extra["moved"])
+                    label = "Tasks moved (minimal repair)" if proven else "Tasks moved (best found)"
+                    st.metric(label, best.extra["moved"])
                 with second:
                     st.metric("Tasks moved if everything is re-planned",
-                              scratch.extra["moved"])
+                              scratch.extra.get("moved", "Not available") if scratch.valid
+                              else "Not available")
+                    if not scratch.valid:
+                        st.caption(scratch.error or "No verified comparison schedule is available.")
 
                 st.dataframe(assistant.schedule_table(best.plan, repair["old_plan"]))
                 st.pyplot(timeline_figure(change.problem, best.plan,

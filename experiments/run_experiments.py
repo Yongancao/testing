@@ -315,6 +315,14 @@ def run_repair(
 
             problem, old_plan, change = make_repair_case(preset, seed, index)
             reference = run_repair_min_change(change.problem, old_plan)
+            if not reference.valid or not reference.extra.get("optimality_proven", False):
+                summary["stopped"] = (
+                    f"Could not prove the minimum repair for {preset} seed {seed} "
+                    f"(search status: {reference.extra.get('search_status', reference.status)}). "
+                    "No results for this case were written."
+                )
+                log(summary["stopped"])
+                return summary
             optimal_moved = reference.extra["moved"]
 
             for method in methods:

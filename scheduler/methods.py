@@ -22,7 +22,8 @@ same fields, so experiments can put them side by side in one table.
 Note that `llm_feedback` starts with exactly the same prompt as `llm_only`
 (and `repair_llm_feedback` the same as `repair_llm`). With the disk cache,
 running both on one problem costs a single API request for their first
-attempt, which makes the comparison fair by construction.
+attempt. Feedback methods still have a larger attempt budget; API request
+counts reflect shared cache use rather than independent runs.
 """
 
 from __future__ import annotations
@@ -83,7 +84,7 @@ class MethodRun:
 
     status      "valid"       the final plan passes the checker
                 "invalid"     a plan (or reply) was produced but it fails
-                "error"       the LLM API failed, so there is no fair result
+                "error"       an API failure or search limit left no result
                 "infeasible"  the solver proved that no valid plan exists
     plan        final plan in minutes, or None if nothing readable
     violations  checker violation types -> counts for the final plan
@@ -97,7 +98,9 @@ class MethodRun:
     stuck       True if the loop stopped because the model repeated its
                 previous answer exactly (more retries would be pointless)
     extra       method-specific details: translation results for `hybrid`,
-                moved / shift counts for the repair methods
+                moved / shift counts for the repair methods; search_status
+                and search_nodes for search methods. A valid repair is only
+                proven minimal when optimality_proven is True.
     """
 
     method: str
@@ -133,15 +136,24 @@ def _run_search(method: str, problem: Problem, search: Callable) -> MethodRun:
     started = time.perf_counter()
     result = search()
     seconds = time.perf_counter() - started
+    extra = {"search_status": result.status, "search_nodes": result.nodes}
+    if method == "repair_min_change":
+        extra["optimality_proven"] = False
 
     if result.status == "infeasible":
-        return MethodRun(method, "infeasible", None, {}, 1, 0, 0, seconds)
+        return MethodRun(method, "infeasible", None, {}, 1, 0, 0, seconds,
+                         extra=extra)
     if result.plan is None:  # node limit reached with nothing found
         return MethodRun(method, "error", None, {}, 1, 0, 0, seconds,
-                         error="Solver hit its node limit.")
+                         error="Search limit reached before finding a valid schedule. "
+                               "Whether a schedule exists is still unknown.",
+                         extra=extra)
 
     status, violations = _judge_plan(problem, result.plan)
-    return MethodRun(method, status, result.plan, violations, 1, 0, 0, seconds)
+    if method == "repair_min_change":
+        extra["optimality_proven"] = result.status == "solved" and status == "valid"
+    return MethodRun(method, status, result.plan, violations, 1, 0, 0, seconds,
+                     extra=extra)
 
 
 def run_solver(problem: Problem) -> MethodRun:
@@ -315,18 +327,25 @@ def run_hybrid(
     solved = solve(translated)
     seconds += time.perf_counter() - started
 
-    if not solved.solved:
+    error = None
+    if solved.status == "infeasible":
         status, plan, violations = "invalid", None, {TRANSLATION_INFEASIBLE: 1}
+    elif solved.plan is None:
+        status, plan, violations = "error", None, {}
+        error = ("Search limit reached before finding a schedule for the translated "
+                 "requirements. Feasibility is still unknown.")
     else:
         plan = solved.plan
         status, violations = _judge_plan(problem, plan)
 
     return MethodRun(
         "hybrid", status, plan, violations, 1, 1, requests, seconds,
+        error=error,
         history=({"round": 1, "status": status, "violations": violations,
                   "reply": result.text},),
         extra={"translation_correct": not differences,
-               "translation_diffs": differences},
+               "translation_diffs": differences,
+               "search_status": solved.status, "search_nodes": solved.nodes},
     )
 
 

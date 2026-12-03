@@ -68,7 +68,8 @@ class AssistantResult:
               "translation_failed"  the model's reply could not be read
               "infeasible"          the day was understood, but no schedule
                                     can satisfy it
-              "error"               the language model could not be reached
+              "search_limit"        search stopped; feasibility is unknown
+              "error"               API or internal verification failure
     problem   the day as understood (None if it could not be read)
     plan      the schedule (None unless status is "ok")
     messages  explanations to show the user
@@ -84,12 +85,18 @@ class AssistantResult:
 
 def _solve_and_verify(problem: Problem) -> AssistantResult:
     solved = solve(problem)
-    if not solved.solved:
+    if solved.status == "infeasible":
         return AssistantResult(
             "infeasible", problem, None,
             ("No schedule can satisfy all of these requirements. Try fewer "
              "tasks, shorter tasks, longer available hours, or looser "
              "deadlines.",),
+        )
+    if solved.plan is None:
+        return AssistantResult(
+            "search_limit", problem, None,
+            ("Search limit reached before finding a schedule. This does not "
+             "prove your day is impossible. Try a smaller set of tasks.",),
         )
     if not check_plan(problem, solved.plan).valid:   # should never happen
         return AssistantResult(
@@ -97,6 +104,23 @@ def _solve_and_verify(problem: Problem) -> AssistantResult:
             ("Internal error: the schedule failed verification.",),
         )
     return AssistantResult("ok", problem, solved.plan)
+
+
+def presentation_example() -> tuple:
+    """A fixed, verified demo input; normal search performs every repair.
+
+    Add a 14:00-15:00 event: repair moves project only, while solving from
+    scratch moves project and review. No LLM or API key is needed.
+    """
+    problem = Problem(780, 1020, (
+        Task("homework", 60), Task("project", 60), Task("review", 60),
+    ))
+    plan = [
+        {"task_id": "homework", "start": 780, "end": 840},
+        {"task_id": "project", "start": 840, "end": 900},
+        {"task_id": "review", "start": 900, "end": 960},
+    ]
+    return problem, plan
 
 
 def plan_from_description(

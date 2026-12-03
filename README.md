@@ -35,11 +35,14 @@ meeting, new task, longer task, shorter day, tighter deadline).
   edit it.
 - Tell it what changed (new event, new task, longer task, tighter deadline,
   new hours, a removed task, a cancelled event), or edit several things at once.
-  It repairs the schedule moving as few tasks as possible.
+  Changes are entered through forms. It repairs the schedule moving as few
+  tasks as possible and says whether the minimum was proven.
 - If a change leaves no valid schedule, it offers ways to make the day fit:
   extend the day, shorten the task, or remove a task.
 - Undo any change, and export the schedule to a calendar (.ics) or CSV file.
 - The look adapts to Streamlit's light and dark modes.
+- A **Use presentation demo** mode provides a repeatable example without an
+  API key: one task moves under repair, versus two when rebuilding from scratch.
 
 ## Setup
 
@@ -61,6 +64,17 @@ python -m scheduler.llm                   # check your key and model work
 python -m experiments.try_llm 3 hard      # one real LLM attempt, explained
 python -m streamlit run app.py            # the demo app
 ```
+
+### Quick presentation demo (no API request)
+
+Choose **Use presentation demo**, then **Load presentation demo**. The original
+schedule is homework 13:00-14:00, project 14:00-15:00, review 15:00-16:00.
+Under **Something changed?**, select **A new fixed event**, name it "Meeting",
+and set **From 14:00** and **To 15:00**. Click **Repair my schedule**.
+The normal repair search moves project to 16:00-17:00 and keeps the other two
+tasks in place. Rebuilding from scratch moves two tasks. Try **Keep this
+schedule**, then **Undo last change**. Only the demo input is fixed; repaired
+schedules are computed by the same solver used for other inputs.
 
 ### Writing a description for the app
 
@@ -124,18 +138,25 @@ docs/             project guide, report outline, commit guide
 - **One person, one day.** Tasks are continuous blocks of exactly their
   duration. Fixed events cannot be overlapped. Constraints are hard:
   availability window, fixed events, deadlines, earliest starts, prerequisites.
-- **The checker is the ground truth**, written independently of the solver.
+- **The checker validates the structured requirements**, independently of the
+  solver. It cannot detect that an LLM misread a user's intent unless the true
+  requirements are supplied separately, as in the hybrid experiment.
   Its messages are also the feedback given to the LLM.
 - **Solvable by construction.** Each generated problem starts from a hidden
   valid schedule, so a failure is always the method's fault. Changes must
   break the old plan and keep the day solvable.
-- **Fair comparisons.** `llm_feedback` starts with exactly the `llm_only`
+- **Shared starting attempt.** `llm_feedback` starts with exactly the `llm_only`
   prompt (one shared cached request). The feedback loop stops early if the
-  model repeats itself. Fixed seeds make every run reproducible.
-- **Repair objective:** the fewest tasks whose start time changes (exact).
+  model repeats itself. Fixed seeds reproduce the inputs, and cached replies
+  reproduce the saved outputs. Feedback gets up to four attempts rather than
+  one, so extra attempts and feedback are not isolated experimentally.
+- **Repair objective:** the fewest existing tasks whose start time changes.
+  The minimum is proven only when repair completes its search.
   Total minutes shifted is also reported but not optimized.
 - **Solver:** depth-first search over task sequences with left-shift
-  placement, dominance pruning, and branch and bound. Fast for the sizes used.
+  placement, dominance pruning, and branch and bound, with a 2,000,000-node limit.
+  At the limit, a checked candidate can still be used without an optimality
+  claim. If no candidate was found, feasibility remains unknown.
 - **Failure types** are split into *format* (unreadable reply, invented task
   names) and *planning* (broken rules), so analysis can tell "did not follow
   the instructions" from "could not plan".
@@ -146,33 +167,41 @@ docs/             project guide, report outline, commit guide
   problems: feasibility must agree, and repair must move exactly the minimum
   number of tasks (60 cases, feasible and infeasible).
 - Every LLM-dependent path is tested with a scripted fake model, so the logic
-  is verified without network access. **No results from the real Gemini model
-  are included**: you produce them by running the experiments.
+  can be verified without network access. The uploaded project also includes
+  saved Gemini responses and experiment results: 20 seeds per difficulty,
+  300 planning rows and 240 repair rows. These are distinct from fake-model tests.
 - `tests/test_app_smoke.py` runs `app.py` against a stand-in for Streamlit to
   catch Python errors in every branch. It cannot judge how the page looks.
 
-### Facts you can reproduce without any API key
+### Included results (20 cases per difficulty)
 
-```powershell
-python -m experiments.run_experiments planning --methods solver greedy --seeds 40
-python -m experiments.analyze
-```
+| Planning method | Easy | Medium | Hard |
+|---|---|---|---|
+| Solver | 20/20 | 20/20 | 20/20 |
+| Greedy | 19/20 | 13/20 | 9/20 |
+| LLM only | 15/20 | 9/20 | 3/20 |
+| LLM with feedback | 19/20 | 19/20 | 10/20 |
+| Hybrid | 20/20 | 20/20 | 19/20 |
 
-| Difficulty | `solver` valid | `greedy` valid (40 problems) |
-|---|---|---|
-| easy | 100% | 95% |
-| medium | 100% | 78% |
-| hard | 100% | 32% |
+Across the 60 repair cases, both search methods found valid repairs on all
+cases. Minimal repair moved 1.70 tasks on average versus 2.92 for rebuilding
+from scratch. LLM repair succeeded on 31/60 cases; feedback repair on 40/60.
+See `results/summary.md` for the full tables and interpretation notes.
 
-The hard problems genuinely need look-ahead: the naive heuristic fails on
-about two thirds of them.
+The saved cache identifies `gemini-3.5-flash-lite` with temperature 0. The CSVs
+do not store model/configuration metadata, so keep results from different
+models or prompt versions in separate output folders. Cache replay reproduces
+stored replies; it is not a new independent run of the model.
 
 ## Limitations
 
 - Synthetic problems from a fixed generator, one person, one stretch of
   at most 48 hours (a day may run past midnight, up to 48:00).
 - One LLM (Gemini free tier); results may differ for other models.
-- The solver is exact but exponential: fine up to about 18 tasks.
+- The solver is exponential; practical limits depend on the constraints, not
+  just the number of tasks. A search limit is not proof of infeasibility.
+- Repair does not freeze completed or in-progress tasks. This is a schedule
+  revision prototype, not a live calendar integration.
 - Plain-English descriptions are generated from templates, so they are less
   varied than real human requests.
 

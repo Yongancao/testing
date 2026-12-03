@@ -312,8 +312,16 @@ def build_report(planning_rows: Optional[list], repair_rows: Optional[list]) -> 
               "- Every schedule is judged by the same independent checker.",
               "- `llm_feedback` shares its first attempt with `llm_only`.",
               "- Problems are generated from fixed seeds, so runs are reproducible.",
-              "- With few problems per cell the confidence intervals are wide; "
-              "compare methods only where the intervals do not overlap.",
+              "- Confidence intervals describe uncertainty in each rate; their "
+              "overlap is not a significance test. Methods use the same cases, "
+              "so a formal comparison should account for pairing.",
+              "- Feedback methods get up to four attempts versus one for the "
+              "single-shot methods. These results do not isolate feedback from "
+              "the benefit of extra attempts.",
+              "- API requests reflect shared cache use, not independent method "
+              "costs; cached replies contribute zero API waiting time.",
+              "- Repair averages use valid repairs only; methods that fail on "
+              "different cases therefore have different averaging subsets.",
               ""]
     return "\n".join(parts)
 
