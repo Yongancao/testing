@@ -89,6 +89,12 @@ tasks in place. Rebuilding from scratch moves two tasks. Try **Keep this
 schedule**, then **Undo last change**. Only the demo input is fixed; repaired
 schedules are computed by the same solver used for other inputs.
 
+### Running the Day Scheduling Assistant via Streamlit with API
+
+Update or create a file called .env and add your AI API key and the model. 
+This project currently uses Gemini 3.5 flash lite model, but it could be updated to other models. 
+Rerun the streamlit to test the scheduling assistant app with mini repairs.
+
 ### Writing a description for the app
 
 Plain English is fine; there is no fixed layout. It must say **your available
