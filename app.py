@@ -1,4 +1,4 @@
-"""Schedule Repair Assistant: a small demo of the whole project.
+"""AI Day Scheduling Assistant: the project's interactive demo.
 
     python -m streamlit run app.py
 
@@ -16,6 +16,7 @@ widgets. Only "Describe my day" needs the Gemini key from your .env file.
 """
 
 import datetime
+from dataclasses import replace
 
 import streamlit as st
 
@@ -199,11 +200,11 @@ def finish_lengths(draft, lengths: dict) -> None:
 # Page
 # --------------------------------------------------------------------------
 
-st.set_page_config(page_title="Schedule Repair Assistant", page_icon="🗓️", layout="wide")
+st.set_page_config(page_title="AI Day Scheduling Assistant", page_icon="🗓️", layout="wide")
 st.markdown(theme.CSS, unsafe_allow_html=True)
 st.markdown(
     theme.banner_html(
-        "Schedule Repair Assistant",
+        "AI Day Scheduling Assistant",
         "A language model understands your words, an exact solver builds the "
         "schedule, and an independent checker verifies every rule.",
     ),
@@ -289,7 +290,7 @@ if draft is not None:
         for task_id in draft.missing:
             lengths[task_id] = int(st.number_input(
                 f"{pretty(task_id)} (minutes)",
-                min_value=5, max_value=1440, step=5,
+                min_value=1, max_value=1440, step=1,
                 value=int(draft.estimates[task_id]),
                 key=f"len_{state.get('draft_id', 0)}_{task_id}",
             ))
@@ -320,12 +321,12 @@ if problem is not None:
             stats = assistant.summary_stats(problem, plan)
             cards = st.columns(4)
             with cards[0]:
-                st.metric("Free time", stats["free"])
+                st.metric("Available task time", stats["free"])
             with cards[1]:
                 st.metric("Tasks", stats["tasks"])
             with cards[2]:
                 st.metric("Time used", stats["used"],
-                          delta=f"{stats['percent']}% of free time", delta_color="off")
+                          delta=f"{stats['percent']}% of available task time", delta_color="off")
             with cards[3]:
                 st.metric("Finishes at", stats["finish"])
 
@@ -394,8 +395,8 @@ if problem is not None and plan is not None:
 
         elif kind == CHANGES[1]:
             name = st.text_input("Task name", value="call mom")
-            minutes = st.number_input("How many minutes?", min_value=5, max_value=600,
-                                      value=30, step=5)
+            minutes = st.number_input("How many minutes?", min_value=1, max_value=1440,
+                                      value=30, step=1)
             has_deadline = st.checkbox("It has a deadline")
             deadline = st.time_input("Done by", value=datetime.time(17, 0), step=900)
             try:
@@ -411,8 +412,8 @@ if problem is not None and plan is not None:
 
         elif kind == CHANGES[2]:
             task_id = st.selectbox("Which task?", task_ids)
-            minutes = st.number_input("It now takes (minutes)", min_value=5,
-                                      max_value=600, value=90, step=5)
+            minutes = st.number_input("It now takes (minutes)", min_value=1,
+                                      max_value=1440, value=90, step=1)
             focus = task_id
 
             def make_change():
@@ -431,9 +432,12 @@ if problem is not None and plan is not None:
                                       value=clock_value(problem.day_start), step=900)
             new_end = st.time_input("My day ends at",
                                     value=clock_value(problem.day_end), step=900)
+            new_hours = assistant.hours_from_clocks(new_start, new_end, problem)
+            st.caption(f"Available hours: {fmt_clock(new_hours[0])} to "
+                       f"{fmt_clock(new_hours[1])}.")
 
             def make_change():
-                return assistant.set_hours(problem, to_minutes(new_start), to_minutes(new_end))
+                return assistant.set_hours(problem, *new_hours)
 
         elif kind == CHANGES[5]:
             removed = st.selectbox("Which task should be removed?", task_ids) if task_ids else None
@@ -471,6 +475,10 @@ if problem is not None and plan is not None:
             with hours_right:
                 edit_end = st.time_input("Day ends at", value=clock_value(problem.day_end),
                                          step=900, key=f"edit{version}_end")
+            edit_hours = assistant.hours_from_clocks(edit_start, edit_end, problem)
+            edited_window = replace(problem, day_start=edit_hours[0], day_end=edit_hours[1])
+            st.caption(f"Available hours: {fmt_clock(edit_hours[0])} to "
+                       f"{fmt_clock(edit_hours[1])}.")
 
             task_edits = {}
             for task in problem.tasks:
@@ -480,8 +488,8 @@ if problem is not None and plan is not None:
                     st.markdown(f"**{pretty(task.id)}**")
                 with minutes_col:
                     duration = int(st.number_input(
-                        f"Minutes for {pretty(task.id)}", min_value=5, max_value=1440,
-                        value=task.duration, step=5, key=f"edit{version}_min_{task.id}"))
+                        f"Minutes for {pretty(task.id)}", min_value=1, max_value=1440,
+                        value=task.duration, step=1, key=f"edit{version}_min_{task.id}"))
                 with due_col:
                     has_due = st.checkbox(
                         f"Deadline for {pretty(task.id)}", value=task.deadline is not None,
@@ -496,7 +504,8 @@ if problem is not None and plan is not None:
                                          key=f"edit{version}_rm_{task.id}")
                 task_edits[task.id] = {
                     "duration": duration,
-                    "deadline": to_minutes(due_time) if has_due else None,
+                    "deadline": assistant.minutes_from_clock(
+                        due_time, edited_window, previous=task.deadline) if has_due else None,
                     "remove": remove,
                 }
 
@@ -511,7 +520,7 @@ if problem is not None and plan is not None:
             if st.button("Repair with these edits", type="primary"):
                 try:
                     change = assistant.rebuild_problem(
-                        problem, to_minutes(edit_start), to_minutes(edit_end),
+                        problem, *edit_hours,
                         task_edits, keep_events)
                     state["repair"] = compute_repair(change, plan)
                 except ProblemError as error:

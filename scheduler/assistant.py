@@ -218,14 +218,33 @@ def finish_draft(draft: Draft, lengths: dict) -> AssistantResult:
 # Changes entered by the user (the repair step in the app)
 # --------------------------------------------------------------------------
 
-def minutes_from_clock(value, problem: Problem) -> int:
+def hours_from_clocks(start, end, problem: Problem) -> tuple[int, int]:
+    """Convert edited availability pickers without using the old start time.
+
+    The start is on the first day. A new end at or before that start is on
+    the following day. An unchanged end keeps its original day offset, so
+    editing another field also preserves windows longer than 24 hours.
+    """
+    start_minutes = start.hour * 60 + start.minute
+    end_minutes = end.hour * 60 + end.minute
+    if end_minutes == problem.day_end % MINUTES_PER_DAY:
+        end_minutes = problem.day_end
+    if end_minutes <= start_minutes:
+        end_minutes += MINUTES_PER_DAY
+    return start_minutes, end_minutes
+
+
+def minutes_from_clock(value, problem: Problem, *, previous=None) -> int:
     """A clock time the user picked (anything with .hour and .minute) -> minutes.
 
     In a day that runs past midnight, a time earlier than the day's start can
     only mean the next morning, so 01:00 becomes 25:00. In a day that ends at
-    midnight, 00:00 means that end of the day (24:00).
+    midnight, 00:00 means that end of the day (24:00). An unchanged previous
+    value retains its day offset. Use hours_from_clocks for availability.
     """
     minutes = value.hour * 60 + value.minute
+    if previous is not None and minutes == previous % MINUTES_PER_DAY:
+        return previous
     if problem.day_end > MINUTES_PER_DAY and minutes < problem.day_start:
         minutes += MINUTES_PER_DAY
     elif minutes == 0 and problem.day_end == MINUTES_PER_DAY:

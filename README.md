@@ -1,10 +1,11 @@
-# Schedule Repair Assistant
+# AI Day Scheduling Assistant
 
-Can an LLM be trusted to build a valid daily schedule, and to *repair* it when
-the day changes? This project builds the tools to find out, and a small
-assistant that combines the best of both worlds: the LLM understands your
-words, an exact solver builds the schedule, and an independent checker
-verifies every rule.
+This project investigates how language models, checker feedback, and search
+compare at building valid schedules. A second experiment measures how well
+they repair a schedule when requirements change. The interactive app uses
+Gemini to extract requirements from a description, a search-based solver to
+build or repair the schedule, and an independent checker to validate it
+against the structured requirements.
 
 ## What it does
 
@@ -13,7 +14,7 @@ all judged by one independent checker.
 
 | Method | Idea |
 |---|---|
-| `solver` | Exact state-space search (no LLM) |
+| `solver` | State-space search with a node limit (no LLM) |
 | `greedy` | Earliest-deadline-first heuristic, no backtracking (no LLM) |
 | `llm_only` | Ask the model once |
 | `llm_feedback` | Show the model the checker's complaints and let it retry |
@@ -24,15 +25,16 @@ meeting, new task, longer task, shorter day, tighter deadline).
 
 | Method | Idea |
 |---|---|
-| `repair_min_change` | Exact search for the valid plan that moves the fewest tasks |
+| `repair_min_change` | Search for a valid plan that moves the fewest tasks; the minimum is proven only if search completes |
 | `resolve_scratch` | Ignore the old schedule and solve again |
 | `repair_llm` | Ask the model to fix the schedule |
 | `repair_llm_feedback` | The same, with checker feedback on retries |
 
 **Demo app** (Streamlit):
+
 - Describe your day in plain English and get a verified schedule. If a task has
-  no length, the AI suggests one that fits your free time and you confirm or
-  edit it.
+  no length, the AI suggests a duration estimate for you to confirm or edit.
+  The solver then checks whether the tasks can actually fit together.
 - Tell it what changed (new event, new task, longer task, tighter deadline,
   new hours, a removed task, a cancelled event), or edit several things at once.
   Changes are entered through forms. It repairs the schedule moving as few
@@ -44,21 +46,32 @@ meeting, new task, longer task, shorter day, tighter deadline).
 - A **Use presentation demo** mode provides a repeatable example without an
   API key: one task moves under repair, versus two when rebuilding from scratch.
 
-## Setup
+## Setup (Windows PowerShell)
+
+Run these commands from the project folder:
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
-Put your Gemini key in `.env` (copy `.env.example`). Everything except the
-LLM methods and the "Describe my day" mode of the app works without a key.
+For Gemini features, create `.env` from the provided template if you do not
+already have it:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Set `GEMINI_API_KEY` to your own key and `GEMINI_MODEL` to the model you use.
+Keep `.env` private. The presentation demo, generated examples, solver,
+greedy baseline, and automated tests work without an API key. The
+"Describe my day" mode and LLM experiment methods require a key.
 
 ## Run it
 
 ```powershell
-python -m unittest                        # all tests (about a minute)
+python -m unittest discover -s tests      # automated tests, no API calls
 python demo.py                            # generate -> solve -> change -> repair
 python -m scheduler.llm                   # check your key and model work
 python -m experiments.try_llm 3 hard      # one real LLM attempt, explained
@@ -81,9 +94,15 @@ schedules are computed by the same solver used for other inputs.
 Plain English is fine; there is no fixed layout. It must say **your available
 hours**. Task lengths, fixed events, deadlines, "not before" times and "after
 X" rules are optional. A day may run past midnight ("from 12pm to 2am" works).
-If a task has no length, the AI suggests one that fits your free time (shown in
-an editable table before anything is scheduled). Check the "What I understood"
-table, since the language model can misread a description.
+If a task has no length, the AI suggests an estimate that you can edit before
+anything is scheduled. Estimates are adjusted to the overall time budget;
+they do not guarantee realistic task lengths or a feasible schedule under
+every constraint. Check the "What I understood" table, since the language
+model can misread a description.
+
+When editing available hours, an end time at or before the start is treated
+as the following day. An unchanged end time keeps its current day offset.
+The form shows the interpreted hours before you request a repair.
 
 ### Running the real experiments (free-tier friendly)
 
@@ -98,8 +117,7 @@ Results go to `results/planning.csv` and `results/repair.csv`; the analysis
 writes `results/summary.md` and PNG graphs. Runs **resume** automatically:
 re-run the same command (for example the next day) and finished rows are
 skipped. LLM replies are cached in `cache/`, so repeating a call costs nothing.
-See `docs/PROJECT_GUIDE.md` for details and `docs/REPORT_OUTLINE.md` for the
-write-up.
+See `docs/PROJECT_GUIDE.md` for reproduction and interpretation details.
 
 ## Project layout
 
@@ -115,7 +133,7 @@ scheduler/
   parsing.py      LLM reply -> plan
   nl.py           problem -> plain-English description
   translation.py  plain English -> problem (prompt, parser, comparison)
-  estimation.py   suggest lengths for tasks that have none, fit them to free time
+  estimation.py   suggest missing durations and adjust estimates to the time budget
   methods.py      all planning and repair methods, one result format
   viz.py          timeline drawing
   export.py       calendar (.ics) and CSV export
@@ -128,7 +146,7 @@ experiments/
 tests/            unit tests, brute-force verification, app smoke test
 app.py            Streamlit demo
 demo.py           end-to-end tour of the core
-docs/             project guide, report outline, commit guide
+docs/             project guide for reproducing and interpreting experiments
 ```
 
 ## Design decisions
@@ -143,8 +161,10 @@ docs/             project guide, report outline, commit guide
   requirements are supplied separately, as in the hybrid experiment.
   Its messages are also the feedback given to the LLM.
 - **Solvable by construction.** Each generated problem starts from a hidden
-  valid schedule, so a failure is always the method's fault. Changes must
-  break the old plan and keep the day solvable.
+  valid schedule. Generated repair changes break the old plan but preserve
+  feasibility. A failed run therefore means the method did not return a
+  verified schedule; its status distinguishes planning failures from API,
+  parsing, or search-limit errors.
 - **Shared starting attempt.** `llm_feedback` starts with exactly the `llm_only`
   prompt (one shared cached request). The feedback loop stops early if the
   model repeats itself. Fixed seeds reproduce the inputs, and cached replies
@@ -154,7 +174,8 @@ docs/             project guide, report outline, commit guide
   The minimum is proven only when repair completes its search.
   Total minutes shifted is also reported but not optimized.
 - **Solver:** depth-first search over task sequences with left-shift
-  placement, dominance pruning, and branch and bound, with a 2,000,000-node limit.
+  placement and dominance pruning; repair also uses branch and bound to
+  minimize moved tasks. Both searches have a default 2,000,000-node limit.
   At the limit, a checked candidate can still be used without an optimality
   claim. If no candidate was found, feasibility remains unknown.
 - **Failure types** are split into *format* (unreadable reply, invented task
@@ -167,11 +188,13 @@ docs/             project guide, report outline, commit guide
   problems: feasibility must agree, and repair must move exactly the minimum
   number of tasks (60 cases, feasible and infeasible).
 - Every LLM-dependent path is tested with a scripted fake model, so the logic
-  can be verified without network access. The uploaded project also includes
+  can be verified without network access. The project includes
   saved Gemini responses and experiment results: 20 seeds per difficulty,
   300 planning rows and 240 repair rows. These are distinct from fake-model tests.
 - `tests/test_app_smoke.py` runs `app.py` against a stand-in for Streamlit to
   catch Python errors in every branch. It cannot judge how the page looks.
+- `tests/test_ui_regressions.py` checks short task durations and edits to
+  availability and deadlines around midnight.
 
 ### Included results (20 cases per difficulty)
 
@@ -207,4 +230,7 @@ stored replies; it is not a new independent run of the model.
 
 ## AI assistance
 
-Project was built by me with the help of AI (claude). AI was also used to review and correct any mistakes. 
+This project was built with the help of Claude and ChatGPT, as they assisted with implementation, debugging, documentation,
+and review. Gemini is the language model used by the application's AI
+features and the saved experiments. AI-assisted development and the model
+evaluated in the experiments are separate roles.

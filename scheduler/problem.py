@@ -1,7 +1,7 @@
 """Problem and plan data structures for the single-day scheduling domain.
 
 Everything in the project shares these definitions: the checker, the solver,
-the problem generator, the LLM prompts, and (later) the UI.
+the problem generator, the LLM prompts, and the UI.
 
 Conventions
 -----------

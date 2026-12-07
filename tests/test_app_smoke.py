@@ -213,7 +213,7 @@ class ExampleFlowTest(unittest.TestCase):
         generate(state)
         fake = run_app(FakeStreamlit(state))
         labels = [label for label, _ in fake.kinds("metric")]
-        self.assertEqual(labels, ["Free time", "Tasks", "Time used", "Finishes at"])
+        self.assertEqual(labels, ["Available task time", "Tasks", "Time used", "Finishes at"])
         self.assertTrue(any("Verified" in m for m in fake.kinds("success")))
         downloads = dict(fake.kinds("download"))
         self.assertIn("BEGIN:VCALENDAR", downloads["Add to calendar (.ics)"])

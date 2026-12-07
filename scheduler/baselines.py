@@ -1,12 +1,10 @@
 """A simple non-LLM baseline: greedy earliest-deadline-first.
 
-Always do the available task with the earliest deadline, as early as it
-fits, and never reconsider. This is what a sensible person does without
-thinking hard, and it is a useful yardstick:
-
-    * If the LLM only matches this heuristic, it is not doing real planning.
-    * Where this heuristic fails but the exact solver succeeds, the problem
-      genuinely requires looking ahead or backtracking.
+Choose the prerequisite-ready task with the earliest deadline, place it as
+early as it fits, and never reconsider earlier choices. This provides a
+simple non-LLM comparison for the planning experiment. When search succeeds
+and this heuristic fails, exploring alternative choices helps on that case;
+the comparison does not establish how the LLM reasons internally.
 
 Unlike the solver, the greedy plan is not guaranteed to be valid. It never
 stops early: a missed deadline stays in the plan so the checker can report

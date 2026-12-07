@@ -1,8 +1,9 @@
 """Plain English -> structured Problem, the first half of the hybrid method.
 
-The hybrid method plays to each side's strengths: the LLM understands the
-person's words, and the solver (which cannot make scheduling mistakes)
-builds the schedule. This module holds the LLM-facing half:
+The hybrid method uses an LLM to extract structured requirements from the
+person's words, then a solver searches for a schedule. An independent checker
+validates the resulting plan. Translation errors and search limits can still
+prevent a valid result. This module holds the LLM-facing half:
 
     build_translation_prompt   asks the model to convert a description
     parse_problem_reply        turns its JSON reply into a Problem
